@@ -34,6 +34,9 @@ export async function updateSession(request: NextRequest) {
   // locally without a backend (the gate would otherwise lock everyone out).
   if (!url || !anonKey) return response
 
+  // The login cookie is shared with the website on the parent domain (".thepeopleprop.live"). A refresh
+  // written without the domain would leave a trade-only copy that shadows the shared one.
+  const cookieDomain = process.env.NEXT_PUBLIC_COOKIE_DOMAIN
   const supabase = createServerClient(url, anonKey, {
     cookies: {
       getAll: () => request.cookies.getAll(),
@@ -47,6 +50,7 @@ export async function updateSession(request: NextRequest) {
         }
       },
     },
+    cookieOptions: cookieDomain ? { domain: cookieDomain } : undefined,
   })
 
   // Verify the session without a round trip to Supabase Auth: getClaims checks the access token's

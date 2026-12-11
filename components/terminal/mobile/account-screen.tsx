@@ -140,10 +140,10 @@ export function AccountScreen() {
             <ThemeSwitch />
           </div>
           <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-            <span className="text-[14px] font-medium">Price feed</span>
+            <span className="text-[14px] font-medium">Binance connection</span>
             <span className={cn("flex items-center gap-1.5 text-[13px] font-semibold", binanceConnected ? "text-profit" : "text-muted-foreground")}>
               <span className={cn("h-2 w-2 rounded-full", binanceConnected ? "bg-profit" : "bg-muted-foreground")} />
-              {binanceConnected ? "Live" : "Connecting"}
+              {binanceConnected ? "Connected" : "Connecting"}
             </span>
           </div>
         </div>

@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from "react"
 import { ArrowDownUp, CandlestickChart, ChevronDown, History, LineChart, UserRound } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { bidAsk, formatPrice, getAsset, spreadOf } from "@/lib/trading/assets"
+import { isMarketOpen } from "@/lib/trading/market-hours"
 import { useMarket, useTradingActions, useTradingState } from "../trading-provider"
 import { ChartPanel } from "../chart-panel"
 import { MobileOrderPanel } from "../order-ticket"
@@ -37,9 +38,11 @@ function Screen({ show, children }: { show: boolean; children: ReactNode }) {
 }
 
 function ChartHeader({ onPickSymbol }: { onPickSymbol: () => void }) {
-  const { marketPrice, derived, binanceConnected } = useMarket()
+  const { marketPrice, derived, workerLiveSymbols } = useMarket()
   const { activeSymbol, openPositions } = useTradingState()
   const asset = getAsset(activeSymbol)
+  const quotesStreaming = workerLiveSymbols.has(asset.symbol)
+  const quoteStatus = !isMarketOpen(asset.category) ? "Market closed" : quotesStreaming ? "Quotes streaming" : "Quotes delayed"
   const { bid, ask } = bidAsk(marketPrice, spreadOf(asset, marketPrice))
   const pnl = derived.floatingPnl
   return (
@@ -53,7 +56,9 @@ function ChartHeader({ onPickSymbol }: { onPickSymbol: () => void }) {
       </span>
       <span className="ml-auto flex items-center gap-2">
         {openPositions.length ? <span className={cn("rounded-full bg-secondary px-2.5 py-1 font-mono text-[12px] font-semibold tabular-nums", pnlTone(pnl))}>{money(pnl, { sign: true })}</span> : null}
-        <span className={cn("h-2 w-2 rounded-full", binanceConnected ? "bg-profit" : "bg-muted-foreground")} title={binanceConnected ? "Live prices" : "Connecting"} />
+        <span className={cn("text-[11px] font-medium", quotesStreaming ? "text-profit" : "text-muted-foreground")}>
+          {quoteStatus}
+        </span>
       </span>
     </header>
   )

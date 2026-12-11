@@ -22,17 +22,24 @@ const pad = (n: number) => String(n).padStart(2, "0")
 
 /** The strip under the workspace: feed, server time, sessions, login and shortcuts. */
 export function StatusBar() {
-  const { binanceConnected } = useMarket()
+  const { workerLiveSymbols } = useMarket()
   const { accounts, accountId, account, openPositions, pendingOrders } = useTradingState()
   const now = useNow(1000)
   const current = accounts.find((a) => a.id === accountId)
   const fxOpen = now ? isMarketOpen("forex") : true
+  const forexLive = workerLiveSymbols.has("EURUSD") && workerLiveSymbols.has("USDJPY")
+  const goldLive = workerLiveSymbols.has("XAUUSD")
 
   return (
     <footer className="flex h-7 shrink-0 items-center gap-4 border-t border-border bg-card px-3 text-[11px] text-muted-foreground">
-      <span className="flex items-center gap-1.5" title={binanceConnected ? "Crypto prices are streaming; forex and gold update from the quote feed" : "Connecting to the crypto price stream"}>
-        <span className={cn("h-1.5 w-1.5 rounded-full", binanceConnected ? "bg-profit shadow-[0_0_0_3px] shadow-profit/20" : "bg-warning")} />
-        {binanceConnected ? "Prices live" : "Connecting"}
+      <span className="flex items-center gap-1.5" title="Price stream status">
+        {fxOpen ? (
+          <>
+            <span className={forexLive ? "text-profit" : "text-warning"}>{forexLive ? "Forex streaming" : "Forex delayed"}</span>
+            <span aria-hidden="true">·</span>
+            <span className={goldLive ? "text-profit" : "text-warning"}>{goldLive ? "Gold streaming" : "Gold delayed"}</span>
+          </>
+        ) : "Forex and Gold closed"}
       </span>
       <span className="font-mono tabular-nums" title="Server time (UTC)">
         {now ? `${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())} UTC` : "--:--:-- UTC"}
@@ -47,7 +54,6 @@ export function StatusBar() {
             </span>
           )
         })}
-        {!fxOpen ? <span className="rounded-full bg-warning/15 px-2 py-px font-medium text-warning">FX weekend</span> : null}
       </span>
 
       <span className="ml-auto hidden items-center gap-3 md:flex">

@@ -3,50 +3,25 @@
 import { useEffect, useRef, useState } from "react"
 import { ASSETS } from "@/lib/trading/assets"
 
-/**
- * Combined real-time market data feed. Three sources are merged into a single
- * price map:
- *
- *  1. CRYPTO — the public, unauthenticated Binance combined stream:
- *       wss://stream.binance.com:9443/ws/!ticker@arr
- *     A single socket delivers 24h ticker objects for EVERY trading pair about
- *     once per second. We read `s` (symbol) and `c` (last price) and update any
- *     symbol we track. No key or registration required.
- *
- *  2. FOREX & METALS — real anchor prices from the massive.com API, fetched
- *     server-side via /api/fx-quotes, then kept live by the simulator below.
- *
- *  3. SIMULATOR — a 500ms loop that nudges every forex/metal/energy price by a
- *     small random fraction (~+/-0.02%) with gentle mean-reversion toward its
- *     real anchor (or baseline), so the feed is always live and never errors.
- *
- * High-frequency ticks are written to a ref synchronously and flushed into
- * React state on a throttled timer so the tree never re-renders too often.
- */
 export interface MarketData {
-  /** Latest price for every known symbol. */
   prices: Record<string, number>
-  /** Whether the Binance socket is currently connected. */
   binanceConnected: boolean
+  workerLiveSymbols: ReadonlySet<string>
 }
 
+const quoteMaxAgeMs = 60_000
+const knownSymbols = new Set(ASSETS.map((asset) => asset.symbol))
 const SEED_PRICES = () =>
   Object.fromEntries(ASSETS.map((a) => [a.symbol, a.basePrice])) as Record<string, number>
 
 export function useMarketData(): MarketData {
   const [prices, setPrices] = useState<Record<string, number>>(SEED_PRICES)
   const [binanceConnected, setBinanceConnected] = useState(false)
+  const [workerLiveSymbols, setWorkerLiveSymbols] = useState<ReadonlySet<string>>(() => new Set())
 
-  // Authoritative, synchronously-updated store of the latest tick per symbol.
   const latestRef = useRef<Record<string, number>>(SEED_PRICES())
-  // Mean-reversion targets for simulated assets (real anchors when available).
-  const anchorRef = useRef<Record<string, number>>(
-    Object.fromEntries(ASSETS.map((a) => [a.symbol, a.basePrice])),
-  )
+  const workerTicks = useRef<Record<string, { timestamp: number; receivedAt: number }>>({})
   const dirtyRef = useRef(false)
-  // Mirror of `binanceConnected` for the simulator loop (avoids re-subscribing).
-  const binanceConnectedRef = useRef(false)
-  binanceConnectedRef.current = binanceConnected
 
   // --- Throttled flush: push the ref into state ~10x/sec (only when changed).
   useEffect(() => {
@@ -55,6 +30,19 @@ export function useMarketData(): MarketData {
       dirtyRef.current = false
       setPrices({ ...latestRef.current })
     }, 100)
+    return () => clearInterval(id)
+  }, [])
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      const now = performance.now()
+      const fresh = Object.entries(workerTicks.current)
+        .filter(([, tick]) => now - tick.receivedAt <= quoteMaxAgeMs)
+        .map(([symbol]) => symbol)
+      setWorkerLiveSymbols((previous) =>
+        fresh.length === previous.size && fresh.every((symbol) => previous.has(symbol)) ? previous : new Set(fresh),
+      )
+    }, 2000)
     return () => clearInterval(id)
   }, [])
 
@@ -79,7 +67,7 @@ export function useMarketData(): MarketData {
           const data = JSON.parse(event.data)
           // The combined stream delivers an array of 24h ticker objects:
           // [{ s: "BTCUSDT", c: "73000.10", ... }, ...]
-          const arr: any[] = Array.isArray(data) ? data : data?.data
+          const arr = Array.isArray(data) ? data : data?.data
           if (!Array.isArray(arr)) return
           let changed = false
           for (const t of arr) {
@@ -126,11 +114,13 @@ export function useMarketData(): MarketData {
         const res = await fetch(`/api/fx-quotes`)
         if (!res.ok) return
         const json = await res.json()
+        if (disposed) return
         const fresh = json?.prices ?? {}
         let changed = false
         for (const [symbol, price] of Object.entries(fresh)) {
-          if (typeof price !== "number" || !Number.isFinite(price)) continue
-          anchorRef.current[symbol] = price
+          if (!knownSymbols.has(symbol) || workerTicks.current[symbol]) continue
+          if (!Number.isFinite(Date.parse(json?.updatedAt?.[symbol]))) continue
+          if (typeof price !== "number" || !Number.isFinite(price) || price <= 0) continue
           latestRef.current[symbol] = price
           changed = true
         }
@@ -162,14 +152,12 @@ export function useMarketData(): MarketData {
 
       ws.onmessage = (event) => {
         try {
-          const data = JSON.parse(event.data)
-          if (data.symbol && typeof data.price === "number") {
-            const sym = data.symbol
-            const price = data.price
-            anchorRef.current[sym] = price
-            latestRef.current[sym] = price
-            dirtyRef.current = true
-          }
+          const { symbol, price, timestamp } = JSON.parse(event.data)
+          if (!knownSymbols.has(symbol) || !Number.isFinite(price) || price <= 0) return
+          if (!Number.isFinite(timestamp) || timestamp <= (workerTicks.current[symbol]?.timestamp ?? 0)) return
+          workerTicks.current[symbol] = { timestamp, receivedAt: performance.now() }
+          latestRef.current[symbol] = price
+          dirtyRef.current = true
         } catch {
           // ignore malformed frames
         }
@@ -194,5 +182,5 @@ export function useMarketData(): MarketData {
 
 
 
-  return { prices, binanceConnected }
+  return { prices, binanceConnected, workerLiveSymbols }
 }

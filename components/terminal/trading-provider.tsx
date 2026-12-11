@@ -136,6 +136,7 @@ interface TradingContextValue {
   // Market
   prices: Record<string, number>
   binanceConnected: boolean
+  workerLiveSymbols: ReadonlySet<string>
   marketPrice: number
   // Active asset
   activeSymbol: string
@@ -207,7 +208,7 @@ interface TradingContextValue {
 //  - Actions: dispatchers — stable for the life of the provider.
 type MarketContextValue = Pick<
   TradingContextValue,
-  "prices" | "binanceConnected" | "marketPrice" | "derived"
+  "prices" | "binanceConnected" | "workerLiveSymbols" | "marketPrice" | "derived"
 >
 type TradingStateValue = Pick<
   TradingContextValue,
@@ -348,7 +349,7 @@ export interface TradingProviderProps {
 
 export function TradingProvider({ children, initialAccountId }: TradingProviderProps) {
   const { toast } = useToast()
-  const { prices, binanceConnected } = useMarketData()
+  const { prices, binanceConnected, workerLiveSymbols } = useMarketData()
 
   const [activeSymbol, setActiveSymbolState] = useState<string>(ASSETS[0].symbol)
   const activeAsset = getAsset(activeSymbol)
@@ -1005,8 +1006,8 @@ export function TradingProvider({ children, initialAccountId }: TradingProviderP
 
   // Fast slice — recreated on every tick (prices/marketPrice/derived move).
   const marketValue = useMemo<MarketContextValue>(
-    () => ({ prices, binanceConnected, marketPrice, derived }),
-    [prices, binanceConnected, marketPrice, derived],
+    () => ({ prices, binanceConnected, workerLiveSymbols, marketPrice, derived }),
+    [prices, binanceConnected, workerLiveSymbols, marketPrice, derived],
   )
 
   // Slow slice — recreated only when account/positions/draft/manage actually change.

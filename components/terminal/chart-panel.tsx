@@ -19,7 +19,7 @@ import { categoryOf } from "@/lib/trading/category"
 import { isMarketOpen } from "@/lib/trading/market-hours"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useTheme } from "next-themes"
-import { Drawings, type Tool } from "./chart/drawings"
+import { Drawings } from "./chart/drawings"
 import { ExecutionMonitor } from "./execution-monitor"
 import { MobileQuickBar } from "./quick-bar"
 import { useTrading } from "./trading-provider"
@@ -94,8 +94,7 @@ function Pane({ compare = false, compact = false }: { compare?: boolean; compact
   const activeSymbol = compare ? other : selected
   const marketPrice = prices[activeSymbol] ?? 0
   const live = workerLiveSymbols.has(activeSymbol)
-  const [tool, draw] = useState<Tool>("Pan")
-  const [undo, rewind] = useState(0)
+  const [controls, setControls] = useState<HTMLDivElement | null>(null)
   const [noHistory, setNoHistory] = useState(false)
   const isMobile = useIsMobile()
   const { resolvedTheme } = useTheme()
@@ -460,11 +459,11 @@ function Pane({ compare = false, compact = false }: { compare?: boolean; compact
       {/* Desktop: symbol, session stats and one-click trading. Mobile shows its own header. */}
       {!compact && !isMobile && <DesktopChartHeader />}
       {!compare && (compact || isMobile) && <MobileQuickBar />}
-      <div className="flex shrink-0 gap-2 px-2 py-1 text-[11px] items-center overflow-x-auto whitespace-nowrap">
+      <div className="@container flex min-w-0 shrink-0 items-center gap-1.5 border-b border-border px-2 py-1 text-[11px] whitespace-nowrap">
         {compare ? (
           <select
             aria-label="Comparison instrument"
-            className="bg-secondary p-1"
+            className="min-w-0 max-w-[27%] rounded bg-secondary py-1 text-xs"
             value={other}
             onChange={(e) => choose(e.target.value)}
           >
@@ -475,19 +474,13 @@ function Pane({ compare = false, compact = false }: { compare?: boolean; compact
         ) : (
           <b>{activeSymbol}</b>
         )}
-        {!live && <span className="text-amber-500">No live tick</span>}
-        {noHistory && <span>History unavailable</span>}
-        {(["Pan", "Trend", "Level", "Box", "Fib"] as Tool[]).map((t) => (
-          <button
-            className={cn("px-1.5 py-1 rounded", tool === t && "bg-primary text-primary-foreground")}
-            key={t}
-            onClick={() => draw(t)}
-          >
-            {t}
-          </button>
-        ))}
-        <button onClick={() => rewind((n) => n + 1)}>Undo</button>
+        <div ref={setControls} className="ml-auto flex min-w-0 items-center gap-1" />
       </div>
+      {(!live || noHistory) && (
+        <p role="status" className="shrink-0 px-2 text-[11px] text-amber-500">
+          {[!live && "No live tick", noHistory && "History unavailable"].filter(Boolean).join(" · ")}
+        </p>
+      )}
 
       {/* Timeframes + chart tools */}
       <div
@@ -564,9 +557,9 @@ function Pane({ compare = false, compact = false }: { compare?: boolean; compact
           bridge={chartApiRef}
           key={activeSymbol + timeframe + accountId}
           storage={["tpp-draw", accountId, activeSymbol, timeframe, compare].join(":")}
-          tool={tool}
-          done={() => draw("Pan")}
-          undo={undo}
+          controls={controls}
+          digits={asset.digits}
+          symbol={activeSymbol}
         />
       </div>
     </section>

@@ -85,7 +85,7 @@ export function storedCents(x: number): number {
   const [whole, fraction = ""] = (negative ? s.slice(1) : s).split(".")
   if (fraction.length <= 2) return x
   let cents = BigInt(whole + fraction.slice(0, 2))
-  if (fraction[2]! >= "5") cents += 1n
+  if (fraction[2]! >= "5") cents += BigInt(1)
   const value = Number(cents) / 100
   return negative && value !== 0 ? -value : value
 }

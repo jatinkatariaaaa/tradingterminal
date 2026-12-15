@@ -9,7 +9,7 @@ export interface MarketData {
   workerLiveSymbols: ReadonlySet<string>
 }
 
-const quoteMaxAgeMs = 60_000
+const quoteMaxAgeMs = 20_000
 const knownSymbols = new Set(ASSETS.map((asset) => asset.symbol))
 const SEED_PRICES = () =>
   Object.fromEntries(ASSETS.map((a) => [a.symbol, a.basePrice])) as Record<string, number>
@@ -46,63 +46,8 @@ export function useMarketData(): MarketData {
     return () => clearInterval(id)
   }, [])
 
-  // --- Binance combined !ticker@arr stream (all crypto pairs, one socket). ---
-  useEffect(() => {
-    const tracked = new Set(
-      ASSETS.filter((a) => a.feed === "binance" && a.binanceStream).map((a) => a.symbol),
-    )
-    if (tracked.size === 0) return
-
-    let ws: WebSocket | null = null
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null
-    let disposed = false
-
-    const connect = () => {
-      ws = new WebSocket("wss://stream.binance.com:9443/ws/!ticker@arr")
-
-      ws.onopen = () => setBinanceConnected(true)
-
-      ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data)
-          // The combined stream delivers an array of 24h ticker objects:
-          // [{ s: "BTCUSDT", c: "73000.10", ... }, ...]
-          const arr = Array.isArray(data) ? data : data?.data
-          if (!Array.isArray(arr)) return
-          let changed = false
-          for (const t of arr) {
-            const sym = t?.s
-            if (typeof sym === "string" && tracked.has(sym)) {
-              const price = Number.parseFloat(t.c)
-              if (Number.isFinite(price)) {
-                latestRef.current[sym] = price
-                changed = true
-              }
-            }
-          }
-          if (changed) dirtyRef.current = true
-        } catch {
-          // Ignore malformed frames.
-        }
-      }
-
-      ws.onclose = () => {
-        setBinanceConnected(false)
-        if (!disposed) reconnectTimer = setTimeout(connect, 2000)
-      }
-
-      ws.onerror = () => ws?.close()
-    }
-
-    connect()
-
-    return () => {
-      disposed = true
-      if (reconnectTimer) clearTimeout(reconnectTimer)
-      ws?.close()
-      ws = null
-    }
-  }, [])
+  // The worker is authoritative for crypto as well as FX, including provider failover.
+  useEffect(()=>setBinanceConnected(workerLiveSymbols.has("BTC/USD")||workerLiveSymbols.has("ETH/USD")),[workerLiveSymbols])
 
   // --- Initial Price Sync (Solves Weekend Stale Prices) ---
   // When the WebSocket connects on a weekend, it receives no live updates because markets are closed.
@@ -155,7 +100,9 @@ export function useMarketData(): MarketData {
           const { symbol, price, timestamp } = JSON.parse(event.data)
           if (!knownSymbols.has(symbol) || !Number.isFinite(price) || price <= 0) return
           if (!Number.isFinite(timestamp) || timestamp <= (workerTicks.current[symbol]?.timestamp ?? 0)) return
-          workerTicks.current[symbol] = { timestamp, receivedAt: performance.now() }
+          const age=Date.now()-timestamp
+          if(age>quoteMaxAgeMs||age< -2000)return
+          workerTicks.current[symbol] = { timestamp, receivedAt: performance.now()-Math.max(age,0) }
           latestRef.current[symbol] = price
           dirtyRef.current = true
         } catch {

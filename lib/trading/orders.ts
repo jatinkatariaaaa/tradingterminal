@@ -6,6 +6,7 @@ import type { Direction } from "./types"
 
 /** An open position (mirrors public.positions). */
 export interface ServerPosition {
+  trailingPips?: number | null
   id: string
   accountId: string
   symbol: string

@@ -14,11 +14,14 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts"
 import { cn } from "@/lib/utils"
-import { formatPrice, getAsset } from "@/lib/trading/assets"
+import { ASSETS, formatPrice, getAsset } from "@/lib/trading/assets"
 import { categoryOf } from "@/lib/trading/category"
-import { isMarketOpen, isMarketOpenAt } from "@/lib/trading/market-hours"
+import { isMarketOpen } from "@/lib/trading/market-hours"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useTheme } from "next-themes"
+import { Drawings, type Tool } from "./chart/drawings"
+import { ExecutionMonitor } from "./execution-monitor"
+import { MobileQuickBar } from "./quick-bar"
 import { useTrading } from "./trading-provider"
 import { DesktopChartHeader } from "./desktop/chart-header"
 import { ChartOverlay } from "./chart-overlay"
@@ -43,8 +46,6 @@ const TIMEFRAMES = [
 
 // How many of the most-recent bars to frame on load; the rest stay scrollable.
 const VISIBLE_CANDLES = 140
-// Bars of synthetic history to generate when the real-candle fetch is empty.
-const SEED_CANDLES = 600
 
 type Candle = OhlcBar
 
@@ -70,7 +71,32 @@ function loadStoredStyle(): ChartStyle {
 }
 
 export function ChartPanel() {
-  const { activeSymbol, marketPrice } = useTrading()
+  const [split, setSplit] = useState(false)
+  const mobile = useIsMobile()
+  return (
+    <div className="flex flex-col h-full min-h-0">
+      <div className="flex items-center justify-between text-[11px] px-3 py-1 border-b bg-card">
+        <button type="button" onClick={() => setSplit((v) => !v)} aria-pressed={split}>
+          {split ? "Single chart" : "Split chart"}
+        </button>
+        <ExecutionMonitor />
+      </div>
+      <div className={cn("grid flex-1 min-h-0", split ? (mobile ? "grid-rows-2" : "grid-cols-2") : "grid-cols-1")}>
+        <Pane compact={split} />
+        {split && <Pane compare compact />}
+      </div>
+    </div>
+  )
+}
+function Pane({ compare = false, compact = false }: { compare?: boolean; compact?: boolean }) {
+  const { activeSymbol: selected, prices, workerLiveSymbols, accountId } = useTrading()
+  const [other, choose] = useState(selected === "XAUUSD" ? "EURUSD" : "XAUUSD")
+  const activeSymbol = compare ? other : selected
+  const marketPrice = prices[activeSymbol] ?? 0
+  const live = workerLiveSymbols.has(activeSymbol)
+  const [tool, draw] = useState<Tool>("Pan")
+  const [undo, rewind] = useState(0)
+  const [noHistory, setNoHistory] = useState(false)
   const isMobile = useIsMobile()
   const { resolvedTheme } = useTheme()
   const asset = getAsset(activeSymbol)
@@ -118,7 +144,12 @@ export function ChartPanel() {
     } else if (style === "area") {
       series = chart.addSeries(
         AreaSeries,
-        { lineColor: c.up, topColor: `color-mix(in srgb, ${c.up} 25%, transparent)`, bottomColor: "transparent", lineWidth: 2 },
+        {
+          lineColor: c.up,
+          topColor: `color-mix(in srgb, ${c.up} 25%, transparent)`,
+          bottomColor: "transparent",
+          lineWidth: 2,
+        },
         0,
       )
       series.setData(barsRef.current.map((b) => ({ time: b.time, value: b.close })))
@@ -290,9 +321,7 @@ export function ChartPanel() {
     if (s.seriesType() === "Candlestick") {
       ;(s as ISeriesApi<"Candlestick">).setData(bars)
     } else {
-      ;(s as ISeriesApi<"Line"> | ISeriesApi<"Area">).setData(
-        bars.map((b) => ({ time: b.time, value: b.close })),
-      )
+      ;(s as ISeriesApi<"Line"> | ISeriesApi<"Area">).setData(bars.map((b) => ({ time: b.time, value: b.close })))
     }
   }, [])
 
@@ -309,7 +338,7 @@ export function ChartPanel() {
 
   // ---- Load history when the symbol or timeframe changes. ---------------
   // Fetches REAL OHLC candles from /api/candles (Yahoo) so the chart matches
-  // the actual market; falls back to the local simulator if the fetch is empty.
+  // the actual market. Do not fabricate bars during outages.
   useEffect(() => {
     if (!seriesRef.current || marketPrice <= 0) return
     const key = `${activeSymbol}:${timeframe}`
@@ -319,6 +348,7 @@ export function ChartPanel() {
     const controller = new AbortController()
 
     // Clear previous data immediately so we don't mix assets, and force auto-scale.
+    setNoHistory(false)
     setSeriesData([])
     chartRef.current?.priceScale("right").applyOptions({ autoScale: true })
     candleRef.current = null
@@ -342,10 +372,9 @@ export function ChartPanel() {
 
     const load = async () => {
       try {
-        const res = await fetch(
-          `/api/candles?symbol=${encodeURIComponent(activeSymbol)}&tf=${timeframe}`,
-          { signal: controller.signal },
-        )
+        const res = await fetch(`/api/candles?symbol=${encodeURIComponent(activeSymbol)}&tf=${timeframe}`, {
+          signal: controller.signal,
+        })
         if (!res.ok) throw new Error("Fetch failed")
         const json = (await res.json()) as {
           candles?: { time: number; open: number; high: number; low: number; close: number }[]
@@ -366,41 +395,7 @@ export function ChartPanel() {
         applyHistory(real)
       } catch {
         if (controller.signal.aborted) return
-        // Network error or empty history — synthesize a random-walk history
-        // that ends exactly at the current market price so the chart is never
-        // blank and the live tick continues seamlessly from the last bar.
-        // Weekend buckets are skipped for closed markets so no dummy candles
-        // form on Saturday/Sunday (matches how TradingView shows a gap).
-        const category = categoryOf(activeSymbol)
-        const now = Math.floor(Date.now() / 1000)
-        const digits = asset.digits
-        const round = (v: number) => Number(v.toFixed(digits))
-        // Volatility per bar scales gently with the timeframe.
-        const vol = marketPrice * 0.0004 * Math.min(6, Math.max(1, Math.sqrt(timeframe / 60)))
-        const seeded: Candle[] = []
-        let close = marketPrice
-        let bucket = now - (now % timeframe)
-        let guard = SEED_CANDLES * 4 // hard cap on scanned buckets
-        // Walk backwards from the current price so the final candle matches it,
-        // only emitting bars for buckets when the market was actually open.
-        while (seeded.length < SEED_CANDLES && guard-- > 0) {
-          if (isMarketOpenAt(category, bucket)) {
-            const drift = (Math.random() - 0.5) * vol * 2
-            const open = close - drift
-            const high = Math.max(open, close) + Math.random() * vol * 0.6
-            const low = Math.min(open, close) - Math.random() * vol * 0.6
-            seeded.unshift({
-              time: bucket as UTCTimestamp,
-              open: round(open),
-              high: round(high),
-              low: round(low),
-              close: round(close),
-            })
-            close = open
-          }
-          bucket -= timeframe
-        }
-        applyHistory(seeded)
+        setNoHistory(true)
       }
     }
     load()
@@ -414,7 +409,7 @@ export function ChartPanel() {
   // ---- Live tick: update / roll the current candle. ---------------------
   useEffect(() => {
     const series = seriesRef.current
-    if (!series || seededKeyRef.current !== `${activeSymbol}:${timeframe}`) return
+    if (!live || !series || seededKeyRef.current !== `${activeSymbol}:${timeframe}`) return
 
     // Safety check requested by user to prevent NaN/null spikes
     const price = Number.parseFloat(marketPrice as any)
@@ -454,25 +449,58 @@ export function ChartPanel() {
       }
       updateSeriesBar(cur)
     }
-  }, [marketPrice, activeSymbol, timeframe, updateSeriesBar])
+  }, [live, marketPrice, activeSymbol, timeframe, updateSeriesBar])
 
   // Legend bar: hovered bar, else the live one.
   const legendBar = hoverBar ?? candleRef.current
   const legendUp = legendBar ? legendBar.close >= legendBar.open : true
 
   return (
-    <section className="flex h-full min-h-0 flex-col bg-background">
+    <section className="flex h-full min-h-0 min-w-0 flex-col bg-background border-r">
       {/* Desktop: symbol, session stats and one-click trading. Mobile shows its own header. */}
-      {!isMobile && <DesktopChartHeader />}
+      {!compact && !isMobile && <DesktopChartHeader />}
+      {!compare && (compact || isMobile) && <MobileQuickBar />}
+      <div className="flex shrink-0 gap-2 px-2 py-1 text-[11px] items-center overflow-x-auto whitespace-nowrap">
+        {compare ? (
+          <select
+            aria-label="Comparison instrument"
+            className="bg-secondary p-1"
+            value={other}
+            onChange={(e) => choose(e.target.value)}
+          >
+            {ASSETS.map((a) => (
+              <option key={a.symbol}>{a.symbol}</option>
+            ))}
+          </select>
+        ) : (
+          <b>{activeSymbol}</b>
+        )}
+        {!live && <span className="text-amber-500">No live tick</span>}
+        {noHistory && <span>History unavailable</span>}
+        {(["Pan", "Trend", "Level", "Box", "Fib"] as Tool[]).map((t) => (
+          <button
+            className={cn("px-1.5 py-1 rounded", tool === t && "bg-primary text-primary-foreground")}
+            key={t}
+            onClick={() => draw(t)}
+          >
+            {t}
+          </button>
+        ))}
+        <button onClick={() => rewind((n) => n + 1)}>Undo</button>
+      </div>
 
       {/* Timeframes + chart tools */}
       <div
         className={cn(
           "flex items-center justify-between gap-2 border-b border-border px-2 py-1.5",
-          isMobile && "overflow-x-auto scrollbar-none",
+          "overflow-x-auto scrollbar-none",
         )}
       >
-        <div className="flex items-center gap-0.5 rounded-lg bg-secondary p-0.5" role="group" aria-label="Timeframe">
+        <div
+          className="flex items-center gap-0.5 rounded-lg bg-secondary p-0.5"
+          role="group"
+          aria-label="Timeframe"
+        >
           {TIMEFRAMES.map((tf) => (
             <button
               key={tf.seconds}
@@ -512,17 +540,34 @@ export function ChartPanel() {
           >
             <span className="font-sans font-semibold">{asset.symbol}</span>
             <span className="text-muted-foreground">O</span>
-            <span className={legendUp ? "text-profit" : "text-loss"}>{formatPrice(legendBar.open, asset.digits)}</span>
+            <span className={legendUp ? "text-profit" : "text-loss"}>
+              {formatPrice(legendBar.open, asset.digits)}
+            </span>
             <span className="text-muted-foreground">H</span>
-            <span className={legendUp ? "text-profit" : "text-loss"}>{formatPrice(legendBar.high, asset.digits)}</span>
+            <span className={legendUp ? "text-profit" : "text-loss"}>
+              {formatPrice(legendBar.high, asset.digits)}
+            </span>
             <span className="text-muted-foreground">L</span>
-            <span className={legendUp ? "text-profit" : "text-loss"}>{formatPrice(legendBar.low, asset.digits)}</span>
+            <span className={legendUp ? "text-profit" : "text-loss"}>
+              {formatPrice(legendBar.low, asset.digits)}
+            </span>
             <span className="text-muted-foreground">C</span>
-            <span className={legendUp ? "text-profit" : "text-loss"}>{formatPrice(legendBar.close, asset.digits)}</span>
+            <span className={legendUp ? "text-profit" : "text-loss"}>
+              {formatPrice(legendBar.close, asset.digits)}
+            </span>
           </div>
         )}
 
-        <ChartOverlay chartApiRef={chartApiRef} />
+        {!compare && <ChartOverlay chartApiRef={chartApiRef} />}
+        <Drawings
+          chart={chartRef}
+          bridge={chartApiRef}
+          key={activeSymbol + timeframe + accountId}
+          storage={["tpp-draw", accountId, activeSymbol, timeframe, compare].join(":")}
+          tool={tool}
+          done={() => draw("Pan")}
+          undo={undo}
+        />
       </div>
     </section>
   )

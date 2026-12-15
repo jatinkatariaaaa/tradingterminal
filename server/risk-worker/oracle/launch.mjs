@@ -284,11 +284,18 @@ async function oracleDb(supabase, fetchAccountSnapshot) {
     if (error) {
       // A superseded process must discard all cached positions before retrying.
       if (error.code === "42501") process.exit(1)
+      if (action === "claim" && error.code === "55P03") return false
       throw Error("Risk RPC failed: " + (error.code || "network"))
     }
     return data
   }
-  if ((await rpc("claim")) !== true) throw Error("Could not acquire risk lease")
+  // The last process may still own its 20-second lease after a controlled restart.
+  // Wait for expiry without forcing a takeover or sending any trading writes.
+  const deadline = Date.now() + 25000
+  while ((await rpc("claim")) !== true) {
+    if (Date.now() >= deadline) throw Error("Could not acquire risk lease")
+    await sleep(1000)
+  }
   return {
     fetchAccountSnapshot,
     riskCycle: (ticks, prices, known) => rpc("risk_cycle", { ticks, prices, known }),
@@ -425,8 +432,8 @@ async function live() {
   if (book.error || pending.error) throw Error("Book unavailable")
   positions = book.data
   orders = pending.data
-  const writer = await oracleDb(supabase, liveDb.fetchAccountSnapshot)
   startStreams()
+  const writer = await oracleDb(supabase, liveDb.fetchAccountSnapshot)
   serve(supabase.auth)
   const engine = new RiskEngine(guardedDb(writer), feed, postCrmWebhook, {
     ...configFromEnv(process.env),

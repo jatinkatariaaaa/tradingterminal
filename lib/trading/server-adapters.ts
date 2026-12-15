@@ -28,6 +28,7 @@ export function toOpenPosition(sp: ServerPosition): OpenPosition {
     direction: sp.direction,
     volume: sp.volume,
     entryPrice: sp.openPrice,
+    trailingPips: sp.trailingPips,
     contractSize: sp.contractSize,
     digits: sp.digits,
     stopLoss: sp.stopLoss,

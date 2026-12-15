@@ -4,6 +4,7 @@ import { useEffect, useState } from "react"
 import { ArrowLeft, MousePointerClick, X } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { formatMoney, formatPrice, getAsset, quoteCurrencyOf, usdPerUnit } from "@/lib/trading/assets"
+import { Protection } from "./protection"
 import { useTrading } from "./trading-provider"
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
@@ -88,6 +89,7 @@ export function ManagePanel() {
       <Header title="Position" onClose={endManage} />
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 scrollbar-thin">
         <div className="grid gap-3">
+          <Protection key={position.id} position={position} />
           <div className="rounded-xl border border-border bg-background/60 p-3">
             <div className="flex items-center gap-2">
               <DirChip direction={position.direction} />

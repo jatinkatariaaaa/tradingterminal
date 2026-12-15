@@ -114,6 +114,8 @@ export interface RiskDb {
 
 /** The live price map the ingestion feeds keep current. */
 export interface PriceFeed {
+  /** A fresh mark and, when required, its USD conversion leg. */
+  available?(symbol:string):boolean
   /** Latest mid for a symbol. */
   get(symbol: string): number | undefined
   /** Copy of every latest mid. */

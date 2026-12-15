@@ -1,4 +1,6 @@
 "use client"
+import { executionFetch } from "./execution-monitor"
+type StopAction = {mode:"trail"|"off"|"entry"; pips?:number}
 
 import type { ServerAccount } from "@/lib/trading/account"
 import {
@@ -180,7 +182,7 @@ interface TradingContextValue {
   /** Close part of a position's volume at the current price, leaving the rest open. */
   partialClose: (id: string, volume: number) => Promise<void>
   /** Manually adjust the stop loss / take profit of an open position (null clears). */
-  modifyPosition: (id: string, stopLoss: number | null, takeProfit: number | null) => Promise<void>
+  modifyPosition: (id: string, stopLoss: number | null, takeProfit: number | null, protection?:StopAction) => Promise<void>
   /** Panic button — liquidate every open position at the current market price. */
   closeAllPositions: () => Promise<void>
   cancelPending: (id: string) => Promise<void>
@@ -593,10 +595,11 @@ export function TradingProvider({ children, initialAccountId }: TradingProviderP
   // Server-authoritative actions (hit /api/trade/* routes)
   // =========================================================================
 
+  const submittingOrder=useRef(false)
   const executeOrder = useCallback(async (): Promise<ExecutionResult | null> => {
     const acctId = accountIdRef.current
     if (!acctId) return { ok: false, reason: "No trading account selected." }
-    if (isSubmitting) return null
+    if (isSubmitting || submittingOrder.current) return null
 
     const draft = draftRef.current
     const symbol = activeSymbolRef.current
@@ -613,10 +616,11 @@ export function TradingProvider({ children, initialAccountId }: TradingProviderP
     setIsSubmitting(true)
     setLastError(null)
 
+    submittingOrder.current=true
     try {
       if (draft.type === "market") {
         // ---- Market order → POST /api/trade/open ----
-        const res = await fetch("/api/trade/open", {
+        const res = await executionFetch("/api/trade/open", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -657,7 +661,7 @@ export function TradingProvider({ children, initialAccountId }: TradingProviderP
       }
 
       // ---- Pending order (limit/stop) → POST /api/trade/place-order ----
-      const res = await fetch("/api/trade/place-order", {
+      const res = await executionFetch("/api/trade/place-order", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -700,7 +704,7 @@ export function TradingProvider({ children, initialAccountId }: TradingProviderP
       setLastError(msg)
       setIsSubmitting(false)
       return { ok: false, reason: msg }
-    }
+    } finally {submittingOrder.current=false}
   }, [isSubmitting, refreshPortfolio, acceptPosition, acceptOrder])
 
   const reconcileClosedPosition = useCallback((id: string) => {
@@ -716,7 +720,7 @@ export function TradingProvider({ children, initialAccountId }: TradingProviderP
     setIsSubmitting(true)
     setLastError(null)
     try {
-      const res = await fetch("/api/trade/close", {
+      const res = await executionFetch("/api/trade/close", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ positionId: id, symbol: target.symbol }),
@@ -766,7 +770,7 @@ export function TradingProvider({ children, initialAccountId }: TradingProviderP
     setIsSubmitting(true)
     setLastError(null)
     try {
-      const res = await fetch("/api/trade/partial-close", {
+      const res = await executionFetch("/api/trade/partial-close", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ positionId: id, symbol: target.symbol, volume: closeVolume }),
@@ -805,14 +809,14 @@ export function TradingProvider({ children, initialAccountId }: TradingProviderP
   }, [closePosition, refreshPortfolio, reconcileClosedPosition, toast])
 
   const modifyPosition = useCallback(
-    async (id: string, stopLoss: number | null, takeProfit: number | null) => {
+    async (id: string, stopLoss: number | null, takeProfit: number | null, protection?:StopAction) => {
       setIsSubmitting(true)
       setLastError(null)
       try {
-        const res = await fetch("/api/trade/modify", {
+        const res = await executionFetch("/api/trade/modify", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ positionId: id, stopLoss, takeProfit }),
+          body: JSON.stringify({ positionId: id, stopLoss, takeProfit, protection }),
         })
         if (!res.ok) {
           const data = await res.json()
@@ -829,10 +833,14 @@ export function TradingProvider({ children, initialAccountId }: TradingProviderP
           })
         } else {
           const data = await res.json()
-          if (data.position?.id) acceptPosition(mapPosition(data.position))
+          if (data.position?.id) {
+            const saved = mapPosition(data.position)
+            acceptPosition(saved)
+            if(protection) {setManageSL(saved.stopLoss);setManageTP(saved.takeProfit)}
+          }
           toast({
             title: "SL/TP Modified",
-            description: "Successfully updated stop loss and take profit levels.",
+            description: protection?"Stop protection saved.":"Successfully updated stop loss and take profit levels.",
           })
           void refreshPortfolio()
         }
@@ -861,7 +869,7 @@ export function TradingProvider({ children, initialAccountId }: TradingProviderP
       const results = await Promise.all(
         positions.map(async (p) => {
           try {
-            const res = await fetch("/api/trade/close", {
+            const res = await executionFetch("/api/trade/close", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ positionId: p.id, symbol: p.symbol }),
@@ -914,7 +922,7 @@ export function TradingProvider({ children, initialAccountId }: TradingProviderP
     setIsSubmitting(true)
     setLastError(null)
     try {
-      const res = await fetch("/api/trade/cancel", {
+      const res = await executionFetch("/api/trade/cancel", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ orderId: id }),
@@ -953,7 +961,7 @@ export function TradingProvider({ children, initialAccountId }: TradingProviderP
       setIsSubmitting(true)
       setLastError(null)
       try {
-        const res = await fetch("/api/trade/modify-order", {
+        const res = await executionFetch("/api/trade/modify-order", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ orderId: id, stopLoss, takeProfit }),

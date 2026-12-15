@@ -5,6 +5,7 @@ import type { ServerPosition, ServerOrder, ServerTrade } from "@/lib/trading/ord
 // types in lib/trading/orders.ts. RLS scopes every query to the owner.
 
 interface PositionRow {
+  trailing_pips?: number | null
   id: string; account_id: string; symbol: string; direction: "buy" | "sell"
   volume: number; open_price: number; contract_size: number; digits: number
   stop_loss: number | null; take_profit: number | null; commission: number
@@ -19,6 +20,7 @@ export function mapPosition(r: PositionRow): ServerPosition {
     stopLoss: r.stop_loss == null ? null : Number(r.stop_loss),
     takeProfit: r.take_profit == null ? null : Number(r.take_profit),
     commission: Number(r.commission), swap: Number(r.swap), margin: Number(r.margin),
+    trailingPips: r.trailing_pips,
     openTime: r.open_time,
   }
 }
@@ -30,7 +32,7 @@ export async function fetchPositions(
   const { data, error } = await supabase
     .from("positions")
     .select(
-      "id, account_id, symbol, direction, volume, open_price, contract_size, digits, stop_loss, take_profit, commission, swap, margin, open_time",
+      "id, account_id, symbol, direction, volume, open_price, contract_size, digits, stop_loss, take_profit, commission, swap, margin, open_time, trailing_pips",
     )
     .eq("account_id", accountId)
     .order("open_time", { ascending: false })

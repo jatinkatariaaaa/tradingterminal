@@ -28,7 +28,8 @@ export function DesktopChartHeader() {
   const { prices, marketPrice } = useMarket()
   const { activeSymbol, account, draft } = useTradingState()
   const { setDraft } = useTradingActions()
-  const { fire, isSubmitting } = useQuickTrade()
+  const { fire, isSubmitting,armed,toggle } = useQuickTrade()
+  const {workerLiveSymbols}=useMarket()
   const stats = useSessionStats(prices)
   const asset = getAsset(activeSymbol)
   const spread = spreadOf(asset, marketPrice)
@@ -38,7 +39,7 @@ export function DesktopChartHeader() {
   const base = st?.open ?? marketPrice
   const chg = base ? ((marketPrice - base) / base) * 100 : 0
   const volume = roundToLotStep(Math.max(asset.lotStep, draft.volume), asset.lotStep)
-  const disabled = !account.tradable || isSubmitting || !open
+  const disabled = !armed || !Number.isFinite(draft.volume) || draft.volume < asset.lotStep || !workerLiveSymbols.has(activeSymbol) || !account.tradable || isSubmitting || !open
   const step = (d: number) => setDraft({ volume: Math.max(asset.lotStep, Number((draft.volume + d).toFixed(2))) })
 
   return (
@@ -69,6 +70,7 @@ export function DesktopChartHeader() {
       </dl>
 
       <div className="ml-auto flex shrink-0 items-stretch gap-1" role="group" aria-label="One-click trading">
+        <button type="button" aria-pressed={armed} className="rounded-lg px-2 text-xs bg-secondary" onClick={toggle}>1-click<br/>{armed?"ON":"OFF"}</button>
         <button
           type="button"
           onClick={() => fire("sell")}

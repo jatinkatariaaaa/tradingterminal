@@ -111,6 +111,8 @@ interface PendingPass {
 
 const num = (v: unknown): number | null => (v == null ? null : Number(v))
 
+export const SUPPORTS_PARTIAL_FEEDS = true
+
 export class RiskEngine {
   // Snapshot the engine trades on.
   private accounts = new Map<string, AccountRow>()
@@ -214,8 +216,12 @@ export class RiskEngine {
     const orders = this.orders.get(a.id) ?? []
     let events = 0
 
+    const available = (s:string) => this.feed.available?.(s) ?? true
+    const complete = positions.every(p=>available(p.symbol))
+    if (!complete) this.mark.delete(a.id)
     // 1) Pending orders: same trigger rule and fill inputs as before.
     for (const o of orders) {
+      if (!complete || !available(o.symbol)) continue
       const price = this.feed.get(o.symbol)
       const asset = ASSET_MAP[o.symbol]
       if (price == null || !asset || !orderTriggered(o, price)) continue
@@ -241,7 +247,7 @@ export class RiskEngine {
     // 2) SL/TP: closed at the level itself, as before.
     const survivors: PositionRow[] = []
     for (const p of positions) {
-      const mid = this.feed.get(p.symbol)
+      const mid = available(p.symbol) ? this.feed.get(p.symbol) : undefined
       const hit = mid == null ? null : slTpExit(p, mid)
       if (!hit) {
         survivors.push(p)
@@ -273,6 +279,13 @@ export class RiskEngine {
       return events
     }
 
+    // Healthy legs retain their stop checks. Never infer equity or a decision from a partial book.
+    if (!complete || survivors.some((p) => !available(p.symbol))) {
+      this.mark.delete(a.id)
+      return 0
+    }
+    // Other accounts may have awaited an RPC since the initial snapshot. Refresh only for live feeds.
+    if (this.feed.available && survivors.length) prices = this.feed.all()
     // 3) Equity on the close side of the spread.
     const equity = computeEquity(
       a.balance,
@@ -360,7 +373,7 @@ export class RiskEngine {
   private async cycle(now: number): Promise<void> {
     const candidates: { a: AccountRow; equity: number; forced: boolean }[] = []
     for (const a of this.accounts.values()) {
-      if (this.stale.has(a.id)) continue
+      if (this.stale.has(a.id) || this.positions.get(a.id)?.some(p=>this.feed.available?.(p.symbol)===false)) continue
       if (now < (this.retryAt.get(`tick:${a.id}`) ?? 0)) continue
       const equity = this.mark.get(a.id)
       if (equity === undefined) continue
@@ -505,7 +518,7 @@ export class RiskEngine {
 
   private async retryPasses(now: number): Promise<void> {
     for (const [id, p] of this.pendingPass) {
-      if (now < p.retryAt) continue
+      if (now < p.retryAt || p.positions.some(pos=>this.feed.available?.(pos.symbol)===false)) continue
       try {
         const acct = await this.db.passAccount({ accountId: id, equity: p.equity, marks: marksFor(p.positions, this.feed.all()) })
         this.pendingPass.delete(id)

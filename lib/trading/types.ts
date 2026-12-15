@@ -42,6 +42,7 @@ export type OrderType = "market" | "limit" | "stop"
 export type Direction = "buy" | "sell"
 
 export interface OpenPosition {
+  trailingPips?: number | null
   id: string
   symbol: string
   direction: Direction
